@@ -71,14 +71,19 @@ export const backend = async (hostTriple = host()) => {
   return { file, archive: expected, sha256: sha256(await fs.readFile(file)) };
 };
 
+// Forge v0.1.10 no MSVC: com LTO, o link falha por `__imp_` de estáticos de outros crates (LNK2019).
+// Nesse alvo o perfil release roda sem LTO; os demais mantêm `lto = "fat"`.
+export const lto = target => !target.includes('-windows-');
+
 // Ambiente do Cargo com todo o código Rust do alvo compilado pelo Forge. Com --target explícito,
 // build scripts e proc-macros são código do host e seguem no LLVM.
 export const forgeEnv = (target, library, extra = {}, flags = []) => {
   const environment = { ...process.env };
   for (const name of Object.keys(environment)) {
-    if (name.startsWith('FORGE_') || name === 'RUSTFLAGS' || name === 'CARGO_ENCODED_RUSTFLAGS') delete environment[name];
+    if (name.startsWith('FORGE_') || name === 'RUSTFLAGS' || name === 'CARGO_ENCODED_RUSTFLAGS' || name === 'CARGO_PROFILE_RELEASE_LTO') delete environment[name];
   }
   if (target.includes('-windows-')) environment.FORGE_EXPERIMENTAL_WINDOWS = '1';
+  if (!lto(target)) environment.CARGO_PROFILE_RELEASE_LTO = 'off';
   return {
     ...environment,
     RUSTC_BOOTSTRAP: '1',
@@ -141,8 +146,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     await fs.rm(directory, { recursive: true, force: true });
     await fs.mkdir(path.dirname(timings), { recursive: true });
     await fs.rm(timings, { force: true });
-    run('cargo', ['test', '--release', '--locked', '--target', target, '--target-dir', directory], {
-      env: forgeEnv(target, file, { FORGE_TIMINGS_LOG: timings }),
+    // No MSVC, o Forge v0.1.10 recusa o código de limpeza do unwind no harness de testes. Lá os
+    // testes rodam com `panic=abort`, o mesmo do executável publicado: cada teste em processo próprio.
+    const abort = target.includes('-windows-');
+    const testEnv = abort ? { __CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS: 'nightly' } : {};
+    run('cargo', ['test', ...(abort ? ['-Zpanic-abort-tests'] : []), '--release', '--locked', '--target', target, '--target-dir', directory], {
+      env: forgeEnv(target, file, { FORGE_TIMINGS_LOG: timings, ...testEnv }, abort ? ['-Cpanic=abort'] : []),
     });
     const metadata = JSON.parse(capture('cargo', ['metadata', '--locked', '--no-deps', '--format-version=1']));
     const units = metadata.packages[0].targets.filter(entry => entry.kind.some(kind => ['lib', 'bin', 'test'].includes(kind)))

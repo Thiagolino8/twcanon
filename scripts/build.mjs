@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { backend, capture, forge, forgeEnv, host, run, runLogged, sha256, verifyScope } from './forge.mjs';
+import { backend, capture, forge, forgeEnv, host, lto, run, runLogged, sha256, verifyScope } from './forge.mjs';
 import { trainingArgs, writeTraining } from './training.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -105,27 +105,38 @@ const coldBytes = bytes => {
 
 let pgoReport = null;
 if (profile) {
-  // O executável é o último crate compilado: a última linha de match vem do seu módulo inteiro.
   const matches = [...stderr.matchAll(/^\[forge\] pgo: matched (\d+)\/(\d+) fns \((\d+) hot, (\d+) cold, (\d+) mismatched\)$/gm)];
   const programs = [...stderr.matchAll(/^\[forge\] \S+: whole program of (\d+) crates .*$/gm)];
   const twcanon = (await fs.readFile(timings, 'utf8')).split('\n').find(line => line.startsWith('phase\ttwcanon\tbackend\t'));
-  if (!matches.length || !programs.length || !twcanon) throw new Error(`Build PGO sem linhas de diagnóstico do Forge; veja ${log}.`);
-  const last = matches.at(-1);
-  const program = programs.at(-1);
-  if (last.index < program.index) throw new Error('A linha de match PGO não pertence ao módulo do executável.');
-  const [matched, total, hot, cold] = last.slice(1, 5).map(Number);
-  if (matched / total < 0.95 || hot <= 0 || cold <= 0) throw new Error(`PGO abaixo do critério (≥ 95%, hot > 0, cold > 0): ${last[0]}`);
+  const whole = lto(target);
+  if (!matches.length || (whole && !programs.length) || !twcanon) throw new Error(`Build PGO sem linhas de diagnóstico do Forge; veja ${log}.`);
+  let match, matched, total, hot, cold;
+  if (whole) {
+    // Com LTO, o executável é o último crate compilado: a última linha de match vem do seu módulo inteiro.
+    const last = matches.at(-1);
+    if (last.index < programs.at(-1).index) throw new Error('A linha de match PGO não pertence ao módulo do executável.');
+    [matched, total, hot, cold] = last.slice(1, 5).map(Number);
+    match = last[0];
+  } else {
+    // Sem LTO, cada crate do alvo imprime a própria linha; o critério vale para a soma de todas.
+    [matched, total, hot, cold] = [1, 2, 3, 4].map(group => matches.reduce((sum, line) => sum + Number(line[group]), 0));
+    const mismatched = matches.reduce((sum, line) => sum + Number(line[5]), 0);
+    match = `[forge] pgo: matched ${matched}/${total} fns (${hot} hot, ${cold} cold, ${mismatched} mismatched) em ${matches.length} módulos`;
+  }
+  if (!total || matched / total < 0.95 || hot <= 0 || cold <= 0) throw new Error(`PGO abaixo do critério (≥ 95%, hot > 0, cold > 0): ${match}`);
   let section = { file: path.relative(root, binary), bytes: coldBytes(await fs.readFile(binary)) };
   if (!section.bytes) {
+    // O link do MSVC funde `.text$z` em `.text`: a seção fria só aparece nos objetos preservados.
+    // Com LTO, basta o objeto do executável; sem LTO, cada crate tem o seu.
     const deps = path.join(output, target, 'release/deps');
-    for (const name of (await fs.readdir(deps)).filter(name => name.startsWith('twcanon-') && name.endsWith('.o')).sort()) {
+    for (const name of (await fs.readdir(deps)).filter(name => (!whole || name.startsWith('twcanon-')) && name.endsWith('.o')).sort()) {
       const bytes = coldBytes(await fs.readFile(path.join(deps, name)));
       if (bytes) section = { file: path.relative(root, path.join(deps, name)), bytes: section.bytes + bytes };
     }
   }
   if (!section.bytes) throw new Error('Seção fria vazia no executável PGO e nos seus objetos.');
-  pgoReport = { match: last[0], whole_program: program[0], match_rate: Number((matched / total).toFixed(4)), cold_section: section };
-  console.log(`pgo-gate: ${last[0]}; seção fria ${section.bytes} bytes em ${section.file}`);
+  pgoReport = { match, whole_program: whole ? programs.at(-1)[0] : null, lto: whole, match_rate: Number((matched / total).toFixed(4)), cold_section: section };
+  console.log(`pgo-gate: ${match}; seção fria ${section.bytes} bytes em ${section.file}`);
 }
 
 await fs.writeFile(path.join(build, 'build.json'), JSON.stringify({

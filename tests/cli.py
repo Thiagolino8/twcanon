@@ -24,6 +24,11 @@ SOURCE = '\r\n'.join([
 ])
 
 
+def shown(path):
+    """Caminho relativo como a CLI imprime: separador nativo do sistema."""
+    return path.replace("/", os.sep)
+
+
 class Cli(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="tw-cli-check-")
@@ -46,7 +51,7 @@ class Cli(unittest.TestCase):
         if ci:
             environment["CI"] = "1"
         result = subprocess.run((JS if js else [str(BINARY)]) + list(args), cwd=self.root,
-                                env=environment, capture_output=True, text=True, timeout=90)
+                                env=environment, capture_output=True, text=True, encoding="utf-8", timeout=90)
         return result
 
     def test_fixes_escapes_unicode_and_line_numbers(self):
@@ -87,7 +92,7 @@ class Cli(unittest.TestCase):
         broken = self.put("src/z.tsx", 'cn("grow"); const broken = (')
         result = self.run_cli()
         self.assertEqual(result.returncode, 2)
-        self.assertIn("Sintaxe inválida em src/z.tsx:", result.stderr)
+        self.assertIn(f"Sintaxe inválida em {shown('src/z.tsx')}:", result.stderr)
         self.assertEqual(first.read_text(), 'cn("flex-grow");')
         self.assertFalse((self.root / ".cache").exists())
         broken.write_text('cn("grow");')
@@ -251,7 +256,7 @@ class Cli(unittest.TestCase):
         self.put("src/z.tsx", 'const a="😀";\r\nconst b=1;\u2028cn("flex-grow \\uD800");')
         result = self.run_cli()
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("src/z.tsx:L3:", result.stderr)
+        self.assertIn(f"{shown('src/z.tsx')}:L3:", result.stderr)
         self.assertIn("surrogate UTF-16 isolado", result.stderr)
         self.assertEqual(first.read_text(), 'cn("flex-grow");')
 
