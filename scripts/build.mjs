@@ -124,19 +124,22 @@ if (profile) {
     match = `[forge] pgo: matched ${matched}/${total} fns (${hot} hot, ${cold} cold, ${mismatched} mismatched) em ${matches.length} módulos`;
   }
   if (!total || matched / total < 0.95 || hot <= 0 || cold <= 0) throw new Error(`PGO abaixo do critério (≥ 95%, hot > 0, cold > 0): ${match}`);
-  let section = { file: path.relative(root, binary), bytes: coldBytes(await fs.readFile(binary)) };
-  if (!section.bytes) {
+  let objects = [{ file: path.relative(root, binary), bytes: coldBytes(await fs.readFile(binary)) }].filter(entry => entry.bytes);
+  if (!objects.length) {
     // O link do MSVC funde `.text$z` em `.text`: a seção fria só aparece nos objetos preservados.
     // Com LTO, basta o objeto do executável; sem LTO, cada crate tem o seu.
     const deps = path.join(output, target, 'release/deps');
     for (const name of (await fs.readdir(deps)).filter(name => (!whole || name.startsWith('twcanon-')) && name.endsWith('.o')).sort()) {
       const bytes = coldBytes(await fs.readFile(path.join(deps, name)));
-      if (bytes) section = { file: path.relative(root, path.join(deps, name)), bytes: section.bytes + bytes };
+      if (bytes) objects.push({ file: path.relative(root, path.join(deps, name)), bytes });
     }
   }
-  if (!section.bytes) throw new Error('Seção fria vazia no executável PGO e nos seus objetos.');
-  pgoReport = { match, whole_program: whole ? programs.at(-1)[0] : null, lto: whole, match_rate: Number((matched / total).toFixed(4)), cold_section: section };
-  console.log(`pgo-gate: ${match}; seção fria ${section.bytes} bytes em ${section.file}`);
+  const coldTotal = objects.reduce((sum, entry) => sum + entry.bytes, 0);
+  if (!coldTotal) throw new Error('Seção fria vazia no executável PGO e nos seus objetos.');
+  const section = { bytes: coldTotal, objects };
+  pgoReport = { match, whole_program: whole ? programs.at(-1)[0] : null, match_rate: Number((matched / total).toFixed(4)), cold_section: section };
+  console.log(`pgo-gate: ${match}; seção fria ${coldTotal} bytes em ${objects.length} arquivo(s)`);
+  for (const entry of objects) console.log(`  ${entry.bytes}\t${entry.file}`);
 }
 
 await fs.writeFile(path.join(build, 'build.json'), JSON.stringify({
@@ -146,7 +149,7 @@ await fs.writeFile(path.join(build, 'build.json'), JSON.stringify({
     name: 'forge', version: forge.version, commit: forge.commit, host: hostTriple, toolchain: forge.toolchain,
     archive_sha256: library.archive, library_sha256: library.sha256,
   },
-  scope,
+  scope, lto: lto(target),
   pgo: Boolean(profile), profile_sha256: profile?.sha256 ?? null, profile_files: profile?.files ?? null, pgo_gate: pgoReport,
   training: profile ? 'Synthetic utility/variant/collapse cases, three CLI passes, no persistent cache.' : null,
 }, null, 2) + '\n');

@@ -148,10 +148,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     await fs.rm(timings, { force: true });
     // No MSVC, o Forge v0.1.10 recusa o código de limpeza do unwind no harness de testes. Lá os
     // testes rodam com `panic=abort`, o mesmo do executável publicado: cada teste em processo próprio.
+    // `-Zpanic-abort-tests` é aceito porque forgeEnv define RUSTC_BOOTSTRAP=1.
     const abort = target.includes('-windows-');
-    const testEnv = abort ? { __CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS: 'nightly' } : {};
     run('cargo', ['test', ...(abort ? ['-Zpanic-abort-tests'] : []), '--release', '--locked', '--target', target, '--target-dir', directory], {
-      env: forgeEnv(target, file, { FORGE_TIMINGS_LOG: timings, ...testEnv }, abort ? ['-Cpanic=abort'] : []),
+      env: forgeEnv(target, file, { FORGE_TIMINGS_LOG: timings }, abort ? ['-Cpanic=abort'] : []),
     });
     const metadata = JSON.parse(capture('cargo', ['metadata', '--locked', '--no-deps', '--format-version=1']));
     const units = metadata.packages[0].targets.filter(entry => entry.kind.some(kind => ['lib', 'bin', 'test'].includes(kind)))
