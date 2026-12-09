@@ -82,11 +82,7 @@ jobs:
         run: arch -x86_64 /usr/bin/true || { sudo softwareupdate --install-rosetta --agree-to-license && arch -x86_64 /usr/bin/true; }
       - if: runner.os == 'Windows'
         run: node --test tests/install.test.mjs
-      - name: Testes Rust compilados com Forge
-        shell: bash
-        run: |
-          node scripts/fixtures.mjs
-          node scripts/forge.mjs test --target ${{ matrix.target }}
+      - run: node scripts/fixtures.mjs
       - name: Build com Forge e PGO nativo
         run: node scripts/build.mjs --pgo --target ${{ matrix.target }}
       - name: Testes da CLI contra o binário PGO
@@ -94,6 +90,8 @@ jobs:
         run: |
           export TWCANON_BINARY="$PWD/$(node -p "require('./build/build.json').binary")"
           if [[ "$RUNNER_OS" == Windows ]]; then python tests/cli.py; else python3 tests/cli.py; fi
+      - name: Testes Rust compilados com Forge
+        run: node scripts/forge.mjs test --target ${{ matrix.target }}
       - if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:

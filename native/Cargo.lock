@@ -498,8 +498,6 @@ dependencies = [
 [[package]]
 name = "oxc_ecmascript"
 version = "0.157.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db30ae962dfe1bf909976e4eecdc6912e95d033ee2f4a23d130277935d81cb8"
 dependencies = [
  "itoa",
  "memchr",
