@@ -74,27 +74,42 @@ O comportamento de referência é Tailwind CSS **4.3.4** e, para expressões reg
 
 A suíte diferencial preserva os resultados da referência. Casos amostrados não provam equivalência geral. O contrato do motor de regex e seus limites estão em [docs/compatibility.md](docs/compatibility.md).
 
-Há pacotes para Linux x64/arm64 (glibc e musl), macOS x64/arm64 e Windows x64/arm64. As releases só são publicadas após build e teste de instalação de todos os alvos. Os binários Linux usam mimalloc para reduzir o custo de alocação na canonicalização; em execuções pequenas ou com cache quente, o allocator pode usar mais memória. Linux glibc requer 2.39 ou superior nos artefatos gerados pelo CI; os binários musl são treinados e testados também em Alpine. A versão mínima de macOS usada para compilação é 13.0.
+Há pacotes para Linux x64/arm64 (glibc e musl), macOS x64/arm64 e Windows x64. Os binários x64 exigem CPU x86-64-v2 (SSE4.2 e POPCNT). As releases só são publicadas após build e teste de instalação de todos os alvos. Os binários Linux usam mimalloc para reduzir o custo de alocação na canonicalização; em execuções pequenas ou com cache quente, o allocator pode usar mais memória. Linux glibc requer 2.39 ou superior nos artefatos gerados pelo CI; os binários musl são treinados e testados também em Alpine. A versão mínima de macOS usada para compilação é 13.0.
+
+Windows ARM64 saiu da distribuição na 0.1.4: o Forge só compila `aarch64-pc-windows-msvc` em modo experimental e sem unwind. `twcanon-windows-arm64` deixou de constar em `optionalDependencies`; versões anteriores continuam no npm. Com o alvo, saiu também o contorno de `build.mjs` que trocava `link.exe` por `rust-lld` no PGO LLVM de Windows ARM64.
+
+## Compilação com Forge
+
+Desde a 0.1.4, todo binário distribuído é compilado pelo backend [Forge](https://github.com/0xtlt/forge) **v0.1.10** (commit `6694d0ed6e7ad830e4a8ea6d6ddc3b33aedb2134`), carregado no rustc 1.99.1 via `-Zcodegen-backend` a partir de `backend/1.99.1/` do arquivo oficial. Os scripts baixam o arquivo do host e conferem o SHA-256 fixado em `scripts/forge.mjs`; `FORGE_BACKEND=<caminho>` usa um backend local.
+
+- **Escopo**: todo crate Rust das dependências normais do executável para o alvo, segundo `cargo tree -e normal,no-proc-macro --target <alvo>`, mais o próprio `twcanon`. O build confere no `FORGE_TIMINGS_LOG` a fase `backend` de cada um e a fase `link` do executável, em diretório de target novo, e falha se faltar algum.
+- **Fora do Forge**: std/core/alloc vêm pré-compilados na sysroot do Rust; build scripts e proc-macros, com o que só eles usam, são código do host e seguem no LLVM; o C do mimalloc (Linux) é compilado pelo compilador C da plataforma. `build/build.json` registra a lista verificada e os crates só do host.
+- **PGO nativo**: `FORGE_PGO_GEN=<dir>` instrumenta o build de treino; o treino grava `.fprof`; o build final usa `FORGE_PGO_USE=<dir>`, nunca os dois juntos. O build falha se a linha `[forge] pgo: matched X/Y fns (H hot, C cold, M mismatched)` do módulo inteiro do executável tiver X/Y < 95%, H = 0 ou C = 0, ou se a seção fria (`.text.unlikely*`, `__text_cold` ou `.text$z`) estiver vazia no binário e nos seus objetos.
+- **Windows x64**: suporte experimental do Forge, ativado por `FORGE_EXPERIMENTAL_WINDOWS=1`. O release usa `panic = "abort"`; os testes Rust rodam com unwind MSVC.
+- **macOS x64**: o Forge não publica backend para host Intel. O CI compila em cruzado no macOS arm64, treina o PGO e roda os testes sob Rosetta 2, e testa a instalação em um runner Intel.
+- **x86-64-v2**: código x86-64 do Forge exige SSE4.2 e POPCNT.
 
 ## Desenvolvimento
 
-Requisitos: Rust **1.99.1**, Node **22+**, Python **3** e ferramentas de link da plataforma. O toolchain está fixado em `native/rust-toolchain.toml`. Não há dependências JS de desenvolvimento para instalar.
+Requisitos: Rust **1.99.1**, Node **22+**, Python **3** e ferramentas de link da plataforma. O host precisa ter backend Forge publicado: Linux x64/arm64 (glibc), macOS arm64 ou Windows x64. O toolchain está fixado em `native/rust-toolchain.toml`. Não há dependências JS de desenvolvimento para instalar.
 
 ```sh
 node scripts/fixtures.mjs        # confere hashes e extrai fixtures comprimidas
-node scripts/check.mjs           # fmt, testes Rust, Clippy, instalador e CLI
-node scripts/build.mjs           # release convencional
-node scripts/build.mjs --pgo     # release com treinamento PGO sintético
+node scripts/check.mjs           # fmt, Clippy, instalador, testes Rust e CLI com Forge
+node scripts/forge.mjs test      # só os testes Rust, com Forge e o perfil release
+node scripts/build.mjs           # release com Forge, sem PGO
+node scripts/build.mjs --pgo     # release com Forge e PGO nativo
+node scripts/bench.mjs a=<bin> b=<bin>  # mediana do workload de treino por binário
 node scripts/pack.mjs            # dois tarballs locais em artifacts/
 node scripts/test-package.mjs artifacts
 ```
 
-PGO exige o componente `llvm-tools-preview` do toolchain. O script gera perfis novos para o checkout e o alvo, treina sem cache e registra hash do binário e do perfil em `build/build.json`. Não reutiliza perfis dependentes de caminhos de outra máquina. Os builds de release do CI usam PGO; não há promessa de ganho fixo de desempenho para qualquer projeto.
+O PGO gera perfis novos para o checkout e o alvo e treina sem cache. `build/build.json` registra hash do binário, versão, commit e hashes do backend, hash do perfil e a linha de match. Os builds de release do CI usam PGO; não há promessa de ganho fixo de desempenho para qualquer projeto.
 
-Para testar um build PGO na suíte CLI, informe `TWCANON_BINARY` com o caminho absoluto do executável. A biblioteca tem nome interno `tailwind_canonical_native`; sua distribuição por Cargo está desativada. A interface publicada é a CLI.
+O binário fica em `native/target/forge/<alvo>/release/`. Para testá-lo na suíte CLI, informe `TWCANON_BINARY` com o caminho absoluto do executável; `check.mjs` faz isso a partir de `build/build.json`. A biblioteca tem nome interno `tailwind_canonical_native`; sua distribuição por Cargo está desativada. A interface publicada é a CLI.
 
 ## Publicação
 
-O fluxo está em [docs/releasing.md](docs/releasing.md). O CI monta oito pacotes nativos e o pacote principal, testa instalação em cada plataforma e publica os nativos antes do principal. Publicação usa Trusted Publishing do npm, sem token armazenado no repositório.
+O fluxo está em [docs/releasing.md](docs/releasing.md). O CI monta sete pacotes nativos e o pacote principal, testa instalação em cada plataforma e publica os nativos antes do principal. Publicação usa Trusted Publishing do npm, sem token armazenado no repositório.
 
 Código sob MIT. Os componentes derivados de Tailwind, V8, Unicode e as dependências Rust conservam seus avisos em `licenses/` e `native/vendor/`.

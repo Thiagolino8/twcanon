@@ -13,7 +13,7 @@ export const assertBinary = (bytes, target) => {
     valid = bytes.readUInt32LE(4) === (target.cpu === 'x64' ? 0x1000007 : 0x100000c);
   } else if (target.os === 'win32' && bytes.length >= 64 && bytes.toString('ascii', 0, 2) === 'MZ') {
     const offset = bytes.readUInt32LE(60);
-    valid = offset <= bytes.length - 6 && bytes.toString('ascii', offset, offset + 4) === 'PE\0\0' && bytes.readUInt16LE(offset + 4) === (target.cpu === 'x64' ? 0x8664 : 0xaa64);
+    valid = target.cpu === 'x64' && offset <= bytes.length - 6 && bytes.toString('ascii', offset, offset + 4) === 'PE\0\0' && bytes.readUInt16LE(offset + 4) === 0x8664;
   }
   if (!valid) throw new Error(`Formato de binário incompatível com ${target.triple}.`);
 };

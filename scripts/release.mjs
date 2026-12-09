@@ -32,7 +32,7 @@ export const validateRelease = async directory => {
   const expected = [...targets.map(target => ({ target, name: `twcanon-${target.id}` })), { name: 'twcanon' }];
   const actual = (await fs.readdir(directory)).filter(name => name.endsWith('.tgz')).sort();
   const filenames = expected.map(entry => `${entry.name}-${manifest.version}.tgz`).sort();
-  if (JSON.stringify(actual) !== JSON.stringify(filenames)) throw new Error('Artefatos incompletos ou inesperados; são necessários o pacote principal e os oito binários.');
+  if (JSON.stringify(actual) !== JSON.stringify(filenames)) throw new Error(`Artefatos incompletos ou inesperados; são necessários o pacote principal e os ${targets.length} binários.`);
   const packages = [];
   for (const entry of expected) {
     const archive = path.join(directory, `${entry.name}-${manifest.version}.tgz`);

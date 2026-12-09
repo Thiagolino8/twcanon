@@ -20,6 +20,15 @@ jobs:
           node-version: '24'
       - run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
       - run: node scripts/check.mjs
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: forge-evidence-check
+          path: |
+            build/build.json
+            build/forge-timings.tsv
+            build/forge-test-timings.tsv
+          if-no-files-found: ignore
 
   native:
     needs: check
@@ -41,18 +50,19 @@ jobs:
             id: linux-arm64-musl
             target: aarch64-unknown-linux-musl
             musl: true
-          - runner: macos-15-intel
+          # O Forge não publica backend para host x86_64-apple-darwin: compila cruzado no arm64,
+          # treina e testa sob Rosetta 2; a instalação roda em Intel nativo.
+          - runner: macos-15
+            install_runner: macos-15-intel
             id: darwin-x64
             target: x86_64-apple-darwin
+            rosetta: true
           - runner: macos-15
             id: darwin-arm64
             target: aarch64-apple-darwin
           - runner: windows-latest
             id: windows-x64
             target: x86_64-pc-windows-msvc
-          - runner: windows-11-arm
-            id: windows-arm64
-            target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
@@ -65,11 +75,35 @@ jobs:
           node-version: '24'
       - if: matrix.musl
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: rustup toolchain install 1.99.1 --profile minimal --component llvm-tools-preview
+      - run: rustup toolchain install 1.99.1 --profile minimal
       - run: rustup target add --toolchain 1.99.1 ${{ matrix.target }}
+      - if: matrix.rosetta
+        name: Confere Rosetta 2
+        run: arch -x86_64 /usr/bin/true || { sudo softwareupdate --install-rosetta --agree-to-license && arch -x86_64 /usr/bin/true; }
       - if: runner.os == 'Windows'
         run: node --test tests/install.test.mjs
-      - run: node scripts/build.mjs --pgo --target ${{ matrix.target }}
+      - name: Testes Rust compilados com Forge
+        shell: bash
+        run: |
+          node scripts/fixtures.mjs
+          node scripts/forge.mjs test --target ${{ matrix.target }}
+      - name: Build com Forge e PGO nativo
+        run: node scripts/build.mjs --pgo --target ${{ matrix.target }}
+      - name: Testes da CLI contra o binário PGO
+        shell: bash
+        run: |
+          export TWCANON_BINARY="$PWD/$(node -p "require('./build/build.json').binary")"
+          if [[ "$RUNNER_OS" == Windows ]]; then python tests/cli.py; else python3 tests/cli.py; fi
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: forge-evidence-${{ matrix.id }}
+          path: |
+            build/build.json
+            build/forge-build.log
+            build/forge-timings.tsv
+            build/forge-test-timings.tsv
+          if-no-files-found: ignore
       - run: node scripts/pack.mjs
       - uses: actions/upload-artifact@v4
         with:
@@ -106,12 +140,39 @@ jobs:
           name: npm-packages
           path: artifacts/*.tgz
 
+  # Comparativo informativo, fora do release-check: regressão é decisão do mantenedor.
+  benchmark:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-linux-x64-gnu
+          path: artifacts
+      - name: Prepara Forge+PGO, Forge sem PGO e a 0.1.3 (LLVM+PGO)
+        run: |
+          mkdir -p bench/forge-pgo bench/llvm-pgo
+          tar -xzf artifacts/twcanon-linux-x64-gnu-*.tgz -C bench/forge-pgo
+          (cd bench/llvm-pgo && npm pack twcanon-linux-x64-gnu@0.1.3 && tar -xzf twcanon-linux-x64-gnu-0.1.3.tgz)
+          chmod +x bench/*/package/bin/twcanon.exe
+          node scripts/build.mjs
+      - run: >-
+          node scripts/bench.mjs --runs 31
+          llvm-pgo-0.1.3=bench/llvm-pgo/package/bin/twcanon.exe
+          forge-pgo=bench/forge-pgo/package/bin/twcanon.exe
+          "forge=$(node -p "require('./build/build.json').binary")"
+
   install:
     needs: assemble
     strategy:
       fail-fast: false
       matrix: *platforms
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.install_runner || matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
