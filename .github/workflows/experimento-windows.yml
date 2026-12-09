@@ -1,0 +1,50 @@
+name: Experimento Windows Forge
+
+on:
+  push:
+    branches: ['experimento/twcanon-windows-forge-0.1.10']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: rustup toolchain install 1.99.1 --profile minimal && rustup target add --toolchain 1.99.1 x86_64-pc-windows-msvc
+      - run: node scripts/fixtures.mjs
+      - name: A) release com lto=off e PGO
+        continue-on-error: true
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+        run: node scripts/build.mjs --pgo --target x86_64-pc-windows-msvc
+      - if: always()
+        run: grep -E '^\[forge\] (pgo:|.*whole program)' build/forge-build.log | tail -5 || true; ls -la native/target/forge/x86_64-pc-windows-msvc/release/twcanon.exe || true
+      - name: B) CLI contra o binário lto=off
+        continue-on-error: true
+        run: TWCANON_BINARY="$PWD/native/target/forge/x86_64-pc-windows-msvc/release/twcanon.exe" python tests/cli.py
+      - name: C) testes Rust com panic=abort (-Zpanic-abort-tests)
+        continue-on-error: true
+        run: |
+          B="$(node scripts/forge.mjs backend)"
+          cd native
+          export RUSTC_BOOTSTRAP=1 __CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS=nightly FORGE_EXPERIMENTAL_WINDOWS=1
+          export CARGO_ENCODED_RUSTFLAGS="-Zcodegen-backend=$B"$'\x1f'"-Cpanic=abort"
+          cargo test -Zpanic-abort-tests --release --locked --target x86_64-pc-windows-msvc --target-dir target/abort-tests
+      - name: D) testes Rust com panic=abort e lto=off
+        continue-on-error: true
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+        run: |
+          B="$(node scripts/forge.mjs backend)"
+          cd native
+          export RUSTC_BOOTSTRAP=1 __CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS=nightly FORGE_EXPERIMENTAL_WINDOWS=1
+          export CARGO_ENCODED_RUSTFLAGS="-Zcodegen-backend=$B"$'\x1f'"-Cpanic=abort"
+          cargo test -Zpanic-abort-tests --release --locked --target x86_64-pc-windows-msvc --target-dir target/abort-tests-nolto
