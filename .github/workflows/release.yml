@@ -141,6 +141,8 @@ jobs:
   # Comparativo informativo, fora do release-check: regressão é decisão do mantenedor.
   benchmark:
     needs: native
+    # Usa só o artefato linux-x64-gnu; roda mesmo se outro alvo falhar.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
